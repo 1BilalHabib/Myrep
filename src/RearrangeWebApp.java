@@ -7,7 +7,9 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class RearrangeWebApp {
     public static void main(String[] args) throws IOException {
@@ -76,13 +78,13 @@ public class RearrangeWebApp {
             return;
         }
 
-        String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        String arrValue = getFormValue(requestBody, "arr");
-        String orderValue = getFormValue(requestBody, "order");
-
         String responseHtml;
         int status;
         try {
+            String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            Map<String, String> form = parseFormBody(requestBody);
+            String arrValue = form.getOrDefault("arr", "");
+            String orderValue = form.getOrDefault("order", "");
             List<Integer> arr = parseCsvIntegers(arrValue);
             List<Integer> order = parseCsvIntegers(orderValue);
             List<Integer> rearranged = rearrange(arr, order);
@@ -125,6 +127,19 @@ public class RearrangeWebApp {
                     </html>
                     """.formatted(escapeHtml(ex.getMessage()));
             status = 400;
+        } catch (Exception ex) {
+            responseHtml = """
+                    <!DOCTYPE html>
+                    <html lang="en">
+                    <head><meta charset="UTF-8" /><title>Error</title></head>
+                    <body>
+                        <h1>Server Error</h1>
+                        <p>Something went wrong while processing your request.</p>
+                        <a href="/">Go back</a>
+                    </body>
+                    </html>
+                    """;
+            status = 500;
         }
 
         sendResponse(exchange, status, responseHtml, "text/html; charset=UTF-8");
@@ -140,11 +155,16 @@ public class RearrangeWebApp {
             result.add(0);
         }
 
+        boolean[] seen = new boolean[arr.size()];
         for (int i = 0; i < order.size(); i++) {
             int idx = order.get(i);
             if (idx < 0 || idx >= arr.size()) {
                 throw new IllegalArgumentException("Order index out of range at position " + i + ": " + idx);
             }
+            if (seen[idx]) {
+                throw new IllegalArgumentException("Order must not contain duplicate indices. Duplicate: " + idx);
+            }
+            seen[idx] = true;
             result.set(i, arr.get(idx));
         }
 
@@ -156,7 +176,15 @@ public class RearrangeWebApp {
             throw new IllegalArgumentException("Input cannot be empty.");
         }
 
-        String[] parts = csv.split(",");
+        String normalized = csv.trim();
+        if (normalized.startsWith("[") && normalized.endsWith("]")) {
+            normalized = normalized.substring(1, normalized.length() - 1).trim();
+        }
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("Input cannot be empty.");
+        }
+
+        String[] parts = normalized.split("[,\\s]+");
         List<Integer> values = new ArrayList<>();
         for (String part : parts) {
             String trimmed = part.trim();
@@ -172,7 +200,8 @@ public class RearrangeWebApp {
         return values;
     }
 
-    private static String getFormValue(String body, String key) {
+    private static Map<String, String> parseFormBody(String body) {
+        Map<String, String> formValues = new HashMap<>();
         String[] pairs = body.split("&");
         for (String pair : pairs) {
             int idx = pair.indexOf('=');
@@ -180,11 +209,10 @@ public class RearrangeWebApp {
                 continue;
             }
             String k = decodeUrlComponent(pair.substring(0, idx));
-            if (key.equals(k)) {
-                return decodeUrlComponent(pair.substring(idx + 1));
-            }
+            String v = decodeUrlComponent(pair.substring(idx + 1));
+            formValues.put(k, v);
         }
-        return "";
+        return formValues;
     }
 
     private static String decodeUrlComponent(String value) {
